@@ -6,7 +6,7 @@
 
 ## 给新接手者 / AI 编程智能体的上手指南
 
-如果你是第一次拿到这个项目（无论你是人还是 AI），按顺序做完下面三步就能跑起来。
+如果你是第一次拿到这个项目（无论你是人还是 AI），按顺序做完下面四步就能跑起来。
 
 ### 第一步：安装前提环境
 
@@ -19,7 +19,25 @@
 
 > npm 随 Node.js 一起安装，不需要单独装。
 
-### 第二步：一键启动
+### 第二步：配置环境变量
+
+`start.sh` 会自动从 `.example` 模板复制缺失的 `.env` 文件，但你仍需检查关键配置：
+
+**`app/.env`** — 核心配置，`start.sh` 自动复制后**无需手动修改**即可运行文本对话。Demo 场景保持默认值即可。
+
+**`livekit/.env`** — 语音模式专属，**如不需要语音功能可跳过此步**。需要语音则必须填入 MiMo API Key：
+
+```bash
+cd livekit
+cp .env.example .env
+# 编辑 .env，将 MIMOAPIKEY 改为真实值（从 https://token-plan-cn.xiaomimimo.com 获取）
+# MIMOAPIKEY=tp-xxxxxxxx...
+cd ..
+```
+
+> 📌 **Agent 平台的 API Key 在 Web 页面配置**，不需要写在 `.env` 中。详见第四步。
+
+### 第三步：一键启动
 
 ```bash
 cd "AICC BYOA"
@@ -40,7 +58,7 @@ cd "AICC BYOA"
 ./stop.sh
 ```
 
-### 第三步：配置 Agent（实现真正的 AI 对话）
+### 第四步：配置 Agent（实现真正的 AI 对话）
 
 启动后可以打开页面，但要让 AI 真正回复你，需要配一个 Agent：
 
