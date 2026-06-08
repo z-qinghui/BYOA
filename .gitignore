@@ -15,6 +15,9 @@ build/
 # IDE
 .vscode/
 .idea/
+
+# Claude Code config (personal tooling)
+.claude/
 *.swp
 *.swo
 
