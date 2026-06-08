@@ -43,15 +43,20 @@ export function formatDateTime(date: Date | string | number): string {
   return d.toLocaleString(LOCALE, { timeZone: timezone });
 }
 
-/** YYYY-MM-DD HH:mm:ss 格式（如 "2026-06-05 14:30:05"） */
+/** YYYY-MM-DD HH:mm:ss 格式（如 "2026-06-05 14:30:05"），使用项目统一时区 */
 export function formatDateTimeSeconds(date?: Date | string | number): string {
   const d = date ? new Date(date) : new Date();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const yyyy = d.getFullYear();
-  const MM = pad(d.getMonth() + 1);
-  const dd = pad(d.getDate());
-  const HH = pad(d.getHours());
-  const mm = pad(d.getMinutes());
-  const ss = pad(d.getSeconds());
-  return `${yyyy}-${MM}-${dd} ${HH}:${mm}:${ss}`;
+  const parts = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(d);
+
+  const get = (type: string) => parts.find(p => p.type === type)?.value ?? '00';
+  return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}:${get('second')}`;
 }
