@@ -19,6 +19,44 @@
 
 > npm 随 Node.js 一起安装，不需要单独装。
 
+#### ⚠️ 平台兼容性说明
+
+项目开发环境为 **Linux**，若你在 Windows 上运行，需注意以下几点：
+
+| 组件 | Linux | Windows |
+|------|-------|---------|
+| `tools/redis-server` | ✅ 直接运行 | ❌ 不可用（Linux 二进制） |
+| `tools/livekit-server` | ✅ 直接运行 | ❌ 不可用（Linux 二进制） |
+| `start.sh` / `stop.sh` | ✅ `bash` 直接执行 | ⚠️ 需 Git Bash 或 WSL |
+| Python `.venv/bin/` | ✅ | ⚠️ Windows 下路径为 `.venv/Scripts/` |
+
+**Windows 用户推荐方案：用 Docker 替代本地二进制**
+
+```bash
+# 1. 安装 Docker Desktop（https://www.docker.com/products/docker-desktop）
+# 2. 启动 LiveKit + Redis（替代 tools/ 下的 Linux 二进制）
+docker compose up -d
+
+# 3. 手动启动 AICC App（在 Git Bash 或 WSL 中）
+cd app
+cp .env.example .env
+npm install
+npx prisma generate
+npx prisma migrate dev --name init
+npm run dev
+
+# 4. 语音模式（可选，需 Python ≥ 3.10）
+cd ../livekit
+python3 -m venv .venv
+.venv/Scripts/pip install livekit-agents python-dotenv aiohttp   # Windows
+cp .env.example .env
+# 编辑 .env 填入 MIMOAPIKEY
+.venv/Scripts/python src/token_server.py &    # 启动 Token Server
+.venv/Scripts/python -m src.agent &           # 启动 Voice Agent
+```
+
+> 项目自带的 `docker-compose.yml` 已配置好 LiveKit + Redis，开箱即用。App 本身（Node.js + Python）跨平台，无需 Docker。
+
 ### 第二步：配置环境变量
 
 `start.sh` 会自动从 `.example` 模板复制缺失的 `.env` 文件，但你仍需检查关键配置：
