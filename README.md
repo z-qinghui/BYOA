@@ -1,0 +1,416 @@
+# AICC BYOA — 智能客服 Demo 系统
+
+> AI Contact Center — Bring Your Own Agent。支持**文本智能客服** + **语音电话客服**，Web 端配置三方 Agent/LLM，单端口部署。
+
+---
+
+## 给新接手者 / AI 编程智能体的上手指南
+
+如果你是第一次拿到这个项目（无论你是人还是 AI），按顺序做完下面三步就能跑起来。
+
+### 第一步：安装前提环境
+
+你的电脑需要装这两个东西（项目自带 Redis 和 LiveKit 二进制，不需要装它们）：
+
+| 软件 | 检查命令 | 安装方式 |
+|------|---------|---------|
+| **Node.js** ≥ 18 | `node --version` | `apt install nodejs` / `brew install node` / [官网下载](https://nodejs.org) |
+| **Python** ≥ 3.10（仅语音模式需要） | `python3 --version` | 系统自带或 `apt install python3` |
+
+> npm 随 Node.js 一起安装，不需要单独装。
+
+### 第二步：一键启动
+
+```bash
+cd "AICC BYOA"
+./start.sh
+```
+
+`start.sh` 会自动完成：
+1. 启动 **Redis**（`:6379`）— 使用项目自带的 `tools/redis-server`
+2. 启动 **LiveKit**（`:7880`）— 使用项目自带的 `tools/livekit-server`
+3. 安装 npm 依赖 + 初始化数据库（首次）
+4. 启动 **AICC App**（`:5173`）— 前端 + 后端一体
+5. 启动 **Python Voice Agent**（如果 `livekit/.venv` 存在）
+
+浏览器打开 **http://localhost:5173**，看到首页就说明启动成功了。
+
+停止所有服务：
+```bash
+./stop.sh
+```
+
+### 第三步：配置 Agent（实现真正的 AI 对话）
+
+启动后可以打开页面，但要让 AI 真正回复你，需要配一个 Agent：
+
+1. 打开 http://localhost:5173 → 点击顶部 **Config** 进入配置页
+2. 点击 **+ 添加 Agent 角色**
+3. 选择平台（推荐 **FastGPT** 上手最快）
+4. 填入 API Key 和必填参数
+5. 点击 **连接测试** 确认连通
+6. 勾选渠道（文本/语音）→ 点击 **生成二维码**
+7. 扫码或点击链接进入 Demo 页，开始对话
+
+> 没有 Agent 平台账号？可以先用 FastGPT 免费版：[cloud.fastgpt.cn](https://cloud.fastgpt.cn)
+
+---
+
+## 常见问题
+
+### start.sh 报错 "需要 Node.js"
+
+说明没装 Node.js，按第一步的表格安装。
+
+### 页面打开了但对话没反应
+
+检查 `app/.env` 是否配置了 Agent 平台的 API Key。如果是 FastGPT，确保 `FASTGPT_BASE_URL` 正确。
+
+### 语音模式点呼叫没反应
+
+语音模式需要额外两步：
+
+```bash
+# 1. 创建 Python 虚拟环境（只需一次）
+cd livekit
+python3 -m venv .venv
+source .venv/bin/activate
+pip install livekit-agents python-dotenv aiohttp
+
+# 2. 配置 MiMo API Key
+cp .env.example .env
+# 编辑 .env，填入真实的 MIMOAPIKEY
+
+# 3. 重新 start.sh
+cd .. && ./start.sh
+```
+
+### 端口被占用
+
+```bash
+# 查看谁占用了端口
+ss -tlnp | grep -E "5173|7880|6379"
+
+# 强制清理
+./stop.sh
+```
+
+### 想完全重新初始化
+
+```bash
+rm -rf app/node_modules app/data app/logs .pids livekit/logs
+./start.sh
+```
+
+---
+
+## 给 AI 编程智能体的额外说明
+
+如果你是一个 AI 编程助手（Claude Code、Cursor、Copilot 等），在接手这个项目时请注意：
+
+### 入口文档
+
+- **`CLAUDE.md`** — 项目的完整技术文档。包含架构、文件映射、开发命令、已知限制。**任何修改前先读这个文件。**
+- **`CHANGELOG.md`** — Bug 修复记录与经验沉淀。遇到 TTS 无声、语音延迟、Agent 进程冲突等问题时先查这里。
+
+### 项目特点
+
+- `app/` 是唯一代码目录。前端（React + Vite）和后端（Express）**合并在同一个 Vite dev server** 里，端口 `5173`。
+- Express 通过 `vite.config.ts` 的 `configureServer` 挂载为 Vite 中间件，**没有 proxy、没有独立端口**。
+- `app/server/package.json` 设置了 `{"type": "commonjs"}`，让 CommonJS 后端代码和 ESM 前端代码在同一个 `app/` 目录下共存。
+- 语音链路涉及三个进程：LiveKit Server（Go 二进制）→ Python Voice Agent → Node 后端。`start.sh` 按依赖顺序启动它们。
+- `tools/` 目录下的 `livekit-server` 和 `redis-server` 是 Linux amd64 二进制，**不要提交到 git**（已在 `.gitignore` 中排除）。
+
+### 开发命令
+
+全部在 `app/` 下执行：
+
+```bash
+cd app
+npm install           # 安装依赖
+npm run dev           # 启动开发服务器（Vite + Express 一体）
+npm run build         # TypeScript 检查 + 构建
+npm run lint          # ESLint
+npx prisma generate   # 数据库 schema 变更后重新生成 client
+npx prisma migrate dev --name <name>  # 数据库迁移
+npm run db:seed       # 填充默认意图识别数据
+```
+
+### 关键文件速查
+
+| 你要改什么 | 去哪个文件 |
+|-----------|-----------|
+| 页面 UI | `app/src/pages/*.tsx` |
+| 后端 API | `app/server/routes/*.js` |
+| Agent 调度逻辑 | `app/server/services/engine.js` |
+| 数据库结构 | `app/prisma/schema.prisma` |
+| Agent 平台对接 | `app/server/services/platforms/*.js` |
+| 前端 API 调用 | `app/src/services/api.ts` |
+| 环境变量 | `app/.env` |
+| 语音 Agent | `livekit/src/agent.py` |
+
+---
+
+## 项目结构
+
+```
+AICC BYOA/
+├── app/                       # React 19 + Vite + Express（唯一代码目录）
+│   ├── src/                   # 前端源码
+│   │   ├── pages/             # Home / Config / MobileDemo / Monitor
+│   │   ├── components/        # UI 组件
+│   │   ├── hooks/             # useLiveKitVoice 等
+│   │   └── services/api.ts    # 后端 API 客户端
+│   ├── server/                # Express 后端（CommonJS）
+│   │   ├── server.js          # 入口
+│   │   ├── services/          # engine / db / auth / voice / platforms
+│   │   ├── routes/            # API 路由
+│   │   └── middleware/        # 错误处理 / 校验 / 日志
+│   ├── prisma/                # 数据库 Schema（SQLite）
+│   ├── .env.example           # 环境变量模板
+│   └── vite.config.ts         # Vite + Express 一体配置
+├── livekit/                   # Python Voice Agent
+│   ├── src/                   # agent.py / mimo_stt.py / mimo_tts.py / aicc_llm.py
+│   ├── livekit.yaml           # LiveKit Server 配置
+│   └── .env.example
+├── tools/                     # 免安装二进制（LiveKit 50M + Redis 19M，不提交 git）
+│   ├── livekit-server
+│   └── redis-server
+├── start.sh                   # 一键启动
+├── stop.sh                    # 一键停止
+└── CLAUDE.md                  # AI 编程助手必读文档
+```
+
+---
+
+## 架构
+
+```
+┌──────────────────────────────────────────────────┐
+│           前端 (React 19 + Vite + Express)          │
+│   Config → 配置 Agent → 生成 QR                    │
+│   MobileDemo → 文本(SSE) / 语音(LiveKit)           │
+│   Monitor → 实时监控面板                            │
+└──────────────────────┬───────────────────────────┘
+                       │
+┌──────────────────────▼───────────────────────────┐
+│           LiveKit + Redis (本地原生运行)            │
+│   WebRTC SFU → 音频传输 → Python Voice Agent       │
+│   STT/TTS: MiMo API  |  LLM: AICC Backend 路由     │
+└──────────────────────────────────────────────────┘
+```
+
+语音对话链路：
+
+```
+用户说话 → 浏览器 Mic → LiveKit WebRTC → Python Agent (MiMo ASR)
+  → POST /api/v1/voice/chat → engine.js
+    → Intent 识别 → 匹配配置的 Agent → 调用 FastGPT/Coze/Dify/Custom
+  → 回复文本 → Python Agent (MiMo TTS) → LiveKit → 浏览器扬声器
+```
+
+---
+
+## 环境变量
+
+项目有两套环境变量文件，分别对应 AICC App（Node.js 前后端）和 Voice Agent（Python 语音代理）。首次启动时 `start.sh` 会自动从 `.example` 模板复制，但**用户需要在启动前提供第三方 API Key**。
+
+> **模板文件：** `app/.env.example` / `livekit/.env.example`  
+> **实际配置：** `app/.env` / `livekit/.env`（已加入 `.gitignore`，不会提交到仓库）
+
+---
+
+### app/.env — AICC App 主配置
+
+`start.sh` 启动时若缺少 `app/.env`，会自动从 `app/.env.example` 复制。以下按类别说明：
+
+#### 服务器基础
+
+| 变量 | 默认值 | 必填 | 说明 |
+|------|--------|------|------|
+| `PORT` | `3000` | 否 | 后端端口。开发模式下 Vite 接管端口（固定 `5173`），此值仅在独立启动 Express 时生效 |
+| `NODE_ENV` | `development` | 否 | 运行环境。`production` 时关闭详细错误栈 |
+| `TZ` | `Asia/Shanghai` | 否 | 统一时区，影响日志时间戳和前端时间格式化 |
+
+#### 数据库
+
+| 变量 | 默认值 | 必填 | 说明 |
+|------|--------|------|------|
+| `DATABASE_URL` | `file:./data/db.sqlite` | 否 | SQLite 数据库文件路径。首次启动自动创建，无需用户干预 |
+
+#### 安全
+
+| 变量 | 默认值 | 必填 | 说明 |
+|------|--------|------|------|
+| `JWT_SECRET` | `aicc-demo-secret` | ⚠️ **生产必换** | JWT 签名密钥。Demo 场景使用默认值即可，生产部署务必更换为随机字符串 |
+
+#### LiveKit 连接（语音模式基础设施）
+
+| 变量 | 默认值 | 必填 | 说明 |
+|------|--------|------|------|
+| `LIVEKIT_HOST` | `http://localhost:7880` | 否 | LiveKit Server 地址。使用 `tools/livekit-server` 本地运行时保持不变 |
+| `LIVEKIT_API_KEY` | `devkey` | 否 | LiveKit API Key。与 `livekit/livekit.yaml` 中 `keys` 配置一致 |
+| `LIVEKIT_API_SECRET` | `secretsecretsecretsecret1234` | 否 | LiveKit API Secret。与 `livekit/livekit.yaml` 中配置一致 |
+| `LIVEKIT_ROOM` | `aicc-demo-room` | 否 | LiveKit 房间名。需与语音端配置一致，多个项目同时运行时应设为不同值避免冲突 |
+
+#### Redis（可选）
+
+| 变量 | 默认值 | 必填 | 说明 |
+|------|--------|------|------|
+| `REDIS_URL` | 无（内存回退） | 否 | Redis 连接地址，格式 `redis://localhost:6379`。未配置时自动使用内存缓存，无需 Redis |
+
+#### Agent 平台对接
+
+| 变量 | 默认值 | 必填 | 说明 |
+|------|--------|------|------|
+| `FASTGPT_BASE_URL` | `https://cloud.fastgpt.cn/api` | 否 | FastGPT 平台 API 地址。使用公有云版本时保持不变，私有部署时改为自建地址 |
+
+> 其他平台（Coze / Dify / 阿里百炼 / Custom OpenAI）的 API Key 和 Base URL 在 Web 配置页面上按 Agent 逐个填入，存入数据库，**不需要**在 `.env` 中配置。
+
+#### Agent 对话行为
+
+| 变量 | 默认值 | 必填 | 说明 |
+|------|--------|------|------|
+| `MAX_HISTORY_MESSAGES` | `20` | 否 | 每次调用 Agent 时携带的历史消息条数上限。值越大上下文越多，但 Token 消耗也越大 |
+| `MOCK_FALLBACK_ENABLED` | `false` | 否 | Agent 调用失败时是否返回模拟回复。设为 `true` 可在无 API Key 时体验对话流程 |
+
+#### 日志
+
+| 变量 | 默认值 | 必填 | 说明 |
+|------|--------|------|------|
+| `LOG_LEVEL` | `info` | 否 | 日志级别。可选 `debug` / `info` / `warn` / `error` |
+| `LOG_DIR` | `./logs` | 否 | 日志文件输出目录。日志文件自动轮转 |
+
+#### 完整示例
+
+```bash
+# app/.env
+PORT=3000
+NODE_ENV=development
+DATABASE_URL="file:./data/db.sqlite"
+JWT_SECRET=aicc-demo-secret
+TZ=Asia/Shanghai
+
+# LiveKit
+LIVEKIT_HOST=http://localhost:7880
+LIVEKIT_API_KEY=devkey
+LIVEKIT_API_SECRET=secretsecretsecretsecret1234
+LIVEKIT_ROOM=aicc-demo-room
+
+# Agent 平台
+FASTGPT_BASE_URL=https://cloud.fastgpt.cn/api
+
+# 可选
+MAX_HISTORY_MESSAGES=20
+MOCK_FALLBACK_ENABLED=false
+LOG_LEVEL=info
+LOG_DIR=./logs
+```
+
+---
+
+### livekit/.env — 语音代理配置
+
+语音模式需要 MiMo API Key。`start.sh` 启动时若缺少 `livekit/.env`，会自动从 `livekit/.env.example` 复制。
+
+> ⚠️ **没有 MiMo API Key 仍可启动项目**，`start.sh` 会跳过 Voice Agent 和 Token Server，仅文本对话模式可用。
+
+#### 必填（语音模式）
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| **`MIMOAPIKEY`** | 无 | **MiMo API Key**，语音 ASR/TTS 依赖此 Key。从 [MiMo Token Plan](https://token-plan-cn.xiaomimimo.com) 获取，格式 `tp-xxxxxxxx...` |
+
+#### 可选（有默认值）
+
+| 变量 | 默认值 | 必填 | 说明 |
+|------|--------|------|------|
+| `MIMO_BASE_URL` | `https://token-plan-cn.xiaomimimo.com/v1` | 否 | MiMo API 地址 |
+| `LIVEKIT_URL` | `ws://localhost:7880` | 否 | LiveKit WebSocket 地址。需与 `app/.env` 中 `LIVEKIT_HOST` 指向同一服务 |
+| `LIVEKIT_API_KEY` | `devkey` | 否 | 需与 `livekit/livekit.yaml` 和 `app/.env` 一致 |
+| `LIVEKIT_API_SECRET` | `secretsecretsecretsecret1234` | 否 | 需与 `livekit/livekit.yaml` 和 `app/.env` 一致 |
+| `AICC_BACKEND_URL` | `http://localhost:5173` | 否 | AICC App 后端地址。语音 Agent 将识别的文本 POST 到此地址进行意图识别和 Agent 调度 |
+| `ROOM_NAME` | `aicc-demo-room` | 否 | LiveKit 房间名，需与 `app/.env` 中 `LIVEKIT_ROOM` 一致（或通过 `LIVEKIT_ROOM` 覆盖） |
+| `LIVEKIT_ROOM` | `aicc-demo-room` | 否 | 同 `ROOM_NAME`，在 `app/server/services/voice-service.js` 中读取，两个变量应保持一致 |
+| `TOKEN_SERVER_PORT` | `3001` | 否 | Token Server HTTP 端口，前端从此端口获取 LiveKit Token 和 VAD/语音配置 |
+
+#### 完整示例
+
+```bash
+# livekit/.env
+# 必填 — 从 https://token-plan-cn.xiaomimimo.com 获取
+MIMOAPIKEY=tp-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+# MiMo API
+MIMO_BASE_URL=https://token-plan-cn.xiaomimimo.com/v1
+
+# LiveKit（需与 app/.env 和 livekit/livekit.yaml 一致）
+LIVEKIT_URL=ws://localhost:7880
+LIVEKIT_API_KEY=devkey
+LIVEKIT_API_SECRET=secretsecretsecretsecret1234
+
+# AICC 后端
+AICC_BACKEND_URL=http://localhost:5173
+
+# 房间名（两端必须一致）
+ROOM_NAME=aicc-demo-room
+LIVEKIT_ROOM=aicc-demo-room
+
+# Token Server
+TOKEN_SERVER_PORT=3001
+```
+
+---
+
+### 环境变量对照速查
+
+启动前确认以下关键变量已正确设置：
+
+| 检查项 | 位置 | 说明 |
+|--------|------|------|
+| `JWT_SECRET` 已更换 | `app/.env` | 生产部署务必修改默认值 |
+| Agent API Key 已配置 | Web 配置页 | 在 `http://localhost:5173/#/config` 页面按 Agent 填入 |
+| `MIMOAPIKEY` 已填写 | `livekit/.env` | 语音模式必填，否则语音功能不可用 |
+| LiveKit Key/Secret 三端一致 | 三处 | `app/.env` / `livekit/.env` / `livekit/livekit.yaml` 中保持一致 |
+| Room Name 两端一致 | 两处 | `app/.env` 的 `LIVEKIT_ROOM` = `livekit/.env` 的 `ROOM_NAME` |
+
+---
+
+## API 端点
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| `POST` | `/api/v1/demo/config` | 保存 Agent 配置 |
+| `POST` | `/api/v1/agent/chat` | SSE 流式对话 |
+| `POST` | `/api/v1/channel/upgrade` | 渠道升级 |
+| `GET` | `/api/v1/session/:id` | 获取会话历史 |
+| `GET` | `/api/v1/agents/platforms` | 支持平台列表 |
+| `GET` | `/api/v1/monitor/*` | 监控统计 |
+| `POST` | `/api/v1/voice/start` | 语音通话 Token |
+| `POST` | `/api/v1/voice/stop` | 停止语音通话 |
+| `POST` | `/api/v1/voice/chat` | 语音对话桥接 |
+| `GET` | `/health` | 健康检查 |
+
+---
+
+## Agent 平台
+
+| 平台 | 必填字段 | 说明 |
+|------|---------|------|
+| FastGPT | API Key | Chat ID 用于多轮对话 |
+| Coze | API Key、Bot ID | v3 异步 API |
+| Dify | API Key | 支持自定义 Base URL |
+| 阿里百炼 | API Key、应用ID | APP_ID 在 URL 路径中 |
+| Custom | API Key、Base URL | OpenAI 兼容 `/chat/completions` |
+
+---
+
+## 技术栈
+
+| 层 | 技术 |
+|----|------|
+| 前端 | React 19 + TypeScript + Vite + Tailwind CSS + Framer Motion |
+| 后端 | Node.js + Express 5 + Prisma + SQLite |
+| 实时通信 | LiveKit Server (WebRTC SFU) |
+| 语音 AI | LiveKit Agents SDK (Python) + MiMo API (ASR/TTS) |
+| 样式 | 暗色科幻主题 + GlassCard 组件 |

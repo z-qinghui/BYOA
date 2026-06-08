@@ -1,0 +1,57 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build outputs
+dist/
+build/
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Backend data (runtime generated)
+app/data/
+app/logs/
+
+# Tools (binary files)
+tools/
+
+# PID files
+.pids/
+
+# Runtime logs
+logs/
+
+# LiveKit logs
+livekit/logs/
+
+# Redis dump
+dump.rdb
+
+# Superpowers config (personal tooling)
+.superpowers/
+
+# Python virtual environment
+livekit/.venv/
+
+# Python cache
+__pycache__/
+*.pyc

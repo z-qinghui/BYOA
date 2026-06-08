@@ -1,0 +1,83 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Session {
+  id              String          @id
+  userId          String
+  channel         String          @default("text")
+  status          String          @default("active")
+  agents          String          // JSON array of AgentConfig
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  expireAt        DateTime
+  messages        Message[]
+  configs         Config[]
+  calls           AgentCall[]
+  channelStatuses ChannelStatus[]
+}
+
+model Message {
+  id        String   @id @default(uuid())
+  sessionId String
+  session   Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  role      String   // user | agent | system
+  content   String
+  channel   String   @default("text")
+  timestamp DateTime @default(now())
+
+  @@index([sessionId, timestamp])
+}
+
+model Config {
+  id        String   @id @default(uuid())
+  sessionId String
+  session   Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  agents    String   // JSON
+  channels  String   // JSON array
+  createdAt DateTime @default(now())
+  expireAt  DateTime
+
+  @@index([sessionId])
+}
+
+model AgentCall {
+  id            String   @id @default(uuid())
+  sessionId     String
+  session       Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  agentId       String
+  agentName     String
+  platform      String
+  channel       String   @default("text")
+  userMessage   String   @default("")
+  agentResponse String   @default("")
+  responseTime  Int
+  success       Boolean
+  error         String?
+  timestamp     DateTime @default(now())
+
+  @@index([sessionId])
+  @@index([platform])
+  @@index([timestamp])
+}
+
+model ChannelStatus {
+  id            String   @id @default(uuid())
+  sessionId     String
+  session       Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  current       String
+  previous      String
+  upgradedAt    DateTime @default(now())
+  upgradeReason String
+
+  @@index([sessionId])
+}
+

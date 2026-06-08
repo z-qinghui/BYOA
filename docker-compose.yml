@@ -1,0 +1,27 @@
+# ⚠️ 当前未使用 — LiveKit + Redis 以原生 binary 方式直接运行，不走 Docker。
+#    如需改用 Docker，执行: docker compose up -d
+version: '3.8'
+
+services:
+  # LiveKit — WebRTC SFU for voice/video
+  livekit:
+    image: livekit/livekit-server:latest
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "50000-50050:50000-50050/udp"
+    volumes:
+      - ./livekit/livekit.yaml:/etc/livekit.yaml
+    command: --config /etc/livekit.yaml
+    depends_on:
+      - redis
+    restart: unless-stopped
+
+  # Redis — required by LiveKit
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    restart: unless-stopped
+
+

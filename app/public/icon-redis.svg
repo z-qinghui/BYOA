@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <path d="M40 28c0 2-8 6-16 6S8 30 8 28v-8c0-2 8-6 16-6s16 4 16 6v8z" fill="none" stroke="#38F8FF" stroke-width="2"/>
+  <ellipse cx="24" cy="20" rx="16" ry="6" fill="none" stroke="#38F8FF" stroke-width="2"/>
+  <path d="M8 20v8M40 20v8" stroke="#38F8FF" stroke-width="2"/>
+  <path d="M14 26v4M24 28v4M34 26v4" stroke="#38F8FF" stroke-width="1.5" stroke-dasharray="2 2"/>
+</svg>
