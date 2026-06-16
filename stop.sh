@@ -33,6 +33,19 @@ stop_by_pid "voice-agent"
 stop_by_pid "token-server"
 stop_by_pid "livekit"
 
+# Kill orphaned voice agent child processes (wrapper may die but child survives)
+if [ -f /tmp/mimo-agent.pid ]; then
+  pid=$(cat /tmp/mimo-agent.pid)
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null
+    sleep 0.5
+    kill -9 "$pid" 2>/dev/null
+    log "已停止 Voice Agent 子进程 (PID $pid)"
+  fi
+fi
+# Also kill any remaining agent processes by pattern (belt and suspenders)
+pkill -f "\.venv/bin/python.*src\.agent" 2>/dev/null && log "已清理残留 agent 进程" || true
+
 # Redis: 通过 pidfile 停止
 if [ -f "$PID_DIR/redis.pid" ]; then
   pid=$(cat "$PID_DIR/redis.pid")

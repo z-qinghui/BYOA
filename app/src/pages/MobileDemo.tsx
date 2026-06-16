@@ -918,7 +918,7 @@ function VoiceMode({ sessionId, agents, onHangup, onError, onLatenciesChange }: 
 /* ================================================================== */
 /*  LATENCY PANEL — 全链路耗时展示（手机右侧）                            */
 /* ================================================================== */
-const LATENCY_COLORS = { asr: '#FF6B6B', llm: '#38F8FF', tts_api: '#7B61FF', tts_playout: '#B794F4', total: '#00E5A0' }
+const LATENCY_COLORS = { asr: '#FF6B6B', llm: '#38F8FF', tts: '#7B61FF', total: '#00E5A0' }
 
 function LatencyPanel({ latencies }: { latencies: VoiceLatencyEntry[] }) {
   if (latencies.length === 0) return null
@@ -946,35 +946,39 @@ function LatencyPanel({ latencies }: { latencies: VoiceLatencyEntry[] }) {
             const t = entry.total_time_ms || 1
             const sttPct = Math.max(Math.round((entry.stt_time_ms / t) * 100), 1)
             const llmPct = Math.max(Math.round((entry.llm_time_ms / t) * 100), 1)
-            const ttsApiMs = entry.tts_api_ms || 0
-            const ttsPlayoutMs = entry.tts_playout_ms || (entry.tts_time_ms - ttsApiMs) || 0
-            const ttsApiPct = Math.max(Math.round((ttsApiMs / t) * 100), 1)
-            const ttsPlayoutPct = Math.max(100 - sttPct - llmPct - ttsApiPct, 1)
+            const ttsPct = Math.max(100 - sttPct - llmPct, 1)
+            const firstChunk = entry.tts_first_chunk_ms || 0
 
             return (
               <div key={i} className="p-2 rounded-lg bg-[rgba(10,10,18,0.4)] border border-[rgba(123,97,255,0.08)]">
                 {/* Round header */}
                 <div className="flex items-center justify-between mb-1">
                   <span className="text-[9px] text-[#4A5068] font-mono">#{latencies.length - i}</span>
-                  <span className="text-[10px] text-[#00E5A0] font-mono font-semibold">{entry.total_time_ms}ms</span>
+                  <span className="text-[10px] font-mono font-semibold" style={{
+                    color: entry.ttfa_ms < 800 ? '#00E5A0' : entry.ttfa_ms < 1500 ? '#38F8FF' : entry.ttfa_ms < 2500 ? '#FFB020' : '#FF4757'
+                  }}>
+                    {entry.ttfa_ms > 0 ? entry.ttfa_ms : entry.total_time_ms}ms
+                    {entry.ttfa_ms > 0 && <span className="text-[8px] text-[#4A5068] ml-1">TTFA</span>}
+                  </span>
                 </div>
 
                 {/* Stacked bar */}
                 <div className="h-2 bg-[rgba(56,248,255,0.06)] rounded-full overflow-hidden flex mb-1">
                   <div style={{ width: `${sttPct}%`, background: LATENCY_COLORS.asr }} className="h-full" title={`ASR: ${entry.stt_time_ms}ms`} />
                   <div style={{ width: `${llmPct}%`, background: LATENCY_COLORS.llm }} className="h-full" title={`LLM: ${entry.llm_time_ms}ms`} />
-                  <div style={{ width: `${ttsApiPct}%`, background: LATENCY_COLORS.tts_api }} className="h-full" title={`TTS-API: ${ttsApiMs}ms`} />
-                  <div style={{ width: `${ttsPlayoutPct}%`, background: LATENCY_COLORS.tts_playout }} className="h-full" title={`TTS-播放: ${ttsPlayoutMs}ms`} />
+                  <div style={{ width: `${ttsPct}%`, background: LATENCY_COLORS.tts }} className="h-full" title={`TTS: ${entry.tts_time_ms}ms`} />
                 </div>
 
                 {/* Breakdown text */}
                 <div className="flex items-center justify-between text-[8px] font-mono">
                   <span style={{ color: LATENCY_COLORS.asr }}>ASR {entry.stt_time_ms}ms</span>
-                  <span style={{ color: LATENCY_COLORS.llm }}>LLM {entry.llm_time_ms}ms</span>
-                  <span>
-                    <span style={{ color: LATENCY_COLORS.tts_api }}>API {ttsApiMs}</span>
-                    <span className="text-[#4A5068]">+</span>
-                    <span style={{ color: LATENCY_COLORS.tts_playout }}>播 {ttsPlayoutMs}</span>
+                  <span style={{ color: LATENCY_COLORS.llm }}>
+                    LLM {entry.llm_time_ms}ms
+                    {entry.llm_first_token_ms > 0 && <span className="text-[#4A5068]"> (首token{entry.llm_first_token_ms}ms)</span>}
+                  </span>
+                  <span style={{ color: LATENCY_COLORS.tts }}>
+                    TTS {entry.tts_time_ms}ms
+                    {firstChunk > 0 && <span className="text-[#4A5068]"> (首包{firstChunk}ms)</span>}
                   </span>
                 </div>
               </div>

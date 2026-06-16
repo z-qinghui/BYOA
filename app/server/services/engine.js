@@ -137,4 +137,84 @@ async function testAgent(agentConfig) {
   await client.chat(agentConfig, [{ role: 'user', content: 'Hello' }]);
 }
 
-module.exports = { orchestrate, testAgent };
+/**
+ * Streaming orchestration — yields text chunks as the agent generates them.
+ * Accumulates the full response for DB logging after the stream ends.
+ *
+ * @yields {{ text: string, done: boolean, agentName: string, agentCallId?: string }}
+ */
+async function *orchestrateStream(sessionId, userMessage, channel = 'text') {
+  const session = await db.getSession(sessionId);
+  if (!session) {
+    yield { text: '会话不存在或已过期，请重新扫码。', done: true, agentName: null };
+    return;
+  }
+
+  const agentsRaw = JSON.parse(session.agents || '[]');
+  const agents = Array.isArray(agentsRaw) ? agentsRaw : (agentsRaw.agents || []);
+  const sessionHistoryConfig = Array.isArray(agentsRaw) ? null : agentsRaw.historyConfig;
+
+  if (agents.length === 0) {
+    yield { text: '抱歉，当前没有可用的Agent，请先到配置页面添加Agent。', done: true, agentName: null };
+    return;
+  }
+
+  const agent = agents.find(a => (a.channels || []).includes(channel)) || agents[0];
+  const client = CLIENTS[agent.platform];
+  const agentName = agent.name;
+
+  if (!client) {
+    logger.warn('Engine', `Unknown platform: ${agent.platform}`);
+    yield { text: '服务暂时不可用，请稍后重试。', done: true, agentName };
+    return;
+  }
+
+  const maxHistory = sessionHistoryConfig?.maxMessages ?? (config.maxHistoryMessages || 20);
+  const history = await db.getRecentMessages(sessionId, maxHistory);
+  const start = Date.now();
+
+  logger.info('Engine', `Streaming agent ${agentName} (${agent.platform})`);
+
+  let fullContent = '';
+  try {
+    for await (const chunk of client.chatStream(agent, history, sessionId)) {
+      fullContent += chunk.text || '';
+      yield { text: chunk.text || '', done: !!chunk.done, agentName };
+    }
+
+    // Log to DB after stream completes
+    const callRecord = await db.logAgentCall({
+      sessionId,
+      agentId: agent.id,
+      agentName,
+      platform: agent.platform,
+      channel,
+      userMessage,
+      agentResponse: fullContent,
+      responseTime: Date.now() - start,
+      success: true,
+    });
+
+    // Send final done signal with callId
+    yield { text: '', done: true, agentName, agentCallId: callRecord.id };
+  } catch (e) {
+    logger.error('Engine', `Stream error for ${agentName}: ${e.message}`);
+    await db.logAgentCall({
+      sessionId,
+      agentId: agent.id,
+      agentName,
+      platform: agent.platform,
+      channel,
+      userMessage,
+      agentResponse: fullContent,
+      responseTime: Date.now() - start,
+      success: false,
+      error: e.message,
+    });
+    if (!fullContent) {
+      yield { text: '服务暂时不可用，请稍后重试。', done: true, agentName };
+    }
+  }
+}
+
+module.exports = { orchestrate, orchestrateStream, testAgent };

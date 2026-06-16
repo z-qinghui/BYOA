@@ -29,8 +29,8 @@ from livekit.agents import (
 from livekit.plugins import openai
 
 from .mimo_stt import STT as MimoSTT, get_last_stt_duration_ms
-from .mimo_tts import TTS as MimoTTS, get_last_tts_api_duration_ms, reset_tts_api_durations
-from .aicc_llm import AiccLLM
+from .mimo_tts import TTS as MimoTTS, get_last_tts_api_duration_ms, get_last_tts_first_chunk_ms, reset_tts_api_durations
+from .aicc_llm import AiccLLM, get_last_llm_first_token_ms
 
 # Silero VAD
 try:
@@ -377,19 +377,62 @@ async def main():
     def _is_agent(identity: str) -> bool:
         return identity.startswith("mimo-agent-") or identity.startswith("admin")
 
-    # Register track subscription handler for debugging
+    # Delayed restart: if the user's audio track is dropped, wait a few seconds
+    # for them to republish before triggering a restart. This avoids unnecessary
+    # restarts when the user's connection briefly flickers.
+    _track_drop_restart_task: asyncio.Task | None = None
+
+    def _schedule_track_drop_restart():
+        nonlocal _track_drop_restart_task
+        if _track_drop_restart_task and not _track_drop_restart_task.done():
+            return  # Already scheduled
+        async def _delayed_restart():
+            await asyncio.sleep(3)
+            if not _restart_needed[0]:
+                logger.info("User audio track not republished in 3s, scheduling restart")
+                _restart_needed[0] = True
+        _track_drop_restart_task = asyncio.create_task(_delayed_restart())
+
+    def _cancel_track_drop_restart():
+        nonlocal _track_drop_restart_task
+        if _track_drop_restart_task and not _track_drop_restart_task.done():
+            _track_drop_restart_task.cancel()
+            _track_drop_restart_task = None
+
     @room.on("track_subscribed")
     def on_track_subscribed(track, publication, participant):
+        identity = getattr(participant, 'identity', '?')
         logger.info("Subscribed to track: %s kind=%s source=%s from %s",
                      track.sid, track.kind,
                      getattr(publication, 'source', '?'),
-                     getattr(participant, 'identity', '?'))
+                     identity)
+        # If the user republishes their audio track, cancel the pending restart
+        if (not _is_agent(identity) and
+                _current_user_identity[0] == identity and
+                track.kind == rtc.TrackKind.KIND_AUDIO):
+            _cancel_track_drop_restart()
 
     @room.on("track_unsubscribed")
     def on_track_unsubscribed(track, publication, participant):
+        identity = getattr(participant, 'identity', '?')
         logger.info("Unsubscribed from track: %s kind=%s from %s",
-                     track.sid, track.kind,
-                     getattr(participant, 'identity', '?'))
+                     track.sid, track.kind, identity)
+        # If the user's audio track is dropped, delay restart to allow republish
+        if (not _is_agent(identity) and
+                _current_user_identity[0] == identity and
+                track.kind == rtc.TrackKind.KIND_AUDIO and
+                not _restart_needed[0]):
+            logger.info("User audio track dropped, waiting 3s for republish...")
+            _schedule_track_drop_restart()
+
+    @room.on("participant_disconnected")
+    def on_participant_disconnected(participant):
+        if _is_agent(participant.identity):
+            return
+        if _current_user_identity[0] == participant.identity:
+            logger.info("User disconnected: %s, scheduling restart", participant.identity)
+            _cancel_track_drop_restart()  # Cancel any pending track-drop restart
+            _restart_needed[0] = True
 
     @room.on("participant_connected")
     def on_participant_connected(participant):
@@ -403,6 +446,7 @@ async def main():
                 "User changed: %s -> %s, scheduling agent restart",
                 _current_user_identity[0], participant.identity,
             )
+            _current_user_identity[0] = participant.identity  # Update BEFORE restart
             _restart_needed[0] = True
 
     # Check for existing non-agent participants (handler won't fire for them)
@@ -458,108 +502,121 @@ async def main():
     _is_speaking = [False]  # Atomic guard — skip new speech while agent is still responding
 
     async def _handle_user_speech(text: str, llm, sess, data_queue):
-        """Call AiccLLM directly, publish reply to frontend, then speak via TTS.
-        After TTS completes, POST timing data to AICC backend for monitoring."""
-        # Prevent cascading: if agent is already speaking, skip new user speech.
-        # Without this guard, rapid VAD triggers flood the TTS queue and cause
-        # 15s playout timeouts + duplicate replies.
+        """Stream LLM response → sentence-by-sentence TTS for minimal latency.
+
+        Flow:
+        1. Stream from LLM (SSE → sentences via AiccLLM.chat_stream)
+        2. For each sentence: publish to frontend, speak via sess.say(), wait for playout
+        3. First audio starts as soon as first sentence arrives (~300ms LLM + ~500ms TTS)
+        """
         if _is_speaking[0]:
             logger.info("Agent is speaking, skipping new user speech: %s", text[:30])
             return
         _is_speaking[0] = True
         t0 = time.time()
         stt_duration_ms = get_last_stt_duration_ms()
-        reset_tts_api_durations()  # Start fresh for this speech turn
 
         try:
-            # Call AICC backend via AiccLLM (chat_text bypasses chat_ctx extraction)
-            response = await llm.chat_text(text)
-            t1 = time.time()
-            llm_duration_ms = int((t1 - t0) * 1000)
+            full_reply = ''
+            agent_name = ''
+            agent_call_id = ''
+            llm_first_sentence_ms = 0
+            llm_first_token_ms = 0
+            tts_total_api_ms = 0
+            tts_first_chunk_ms = 0
+            first_sentence_spoken = False
 
-            reply = response.content if hasattr(response, 'content') else str(response)
-            if not reply:
-                logger.warning("LLM returned empty response")
+            async for sentence in llm.chat_stream(text):
+                if not sentence.strip():
+                    continue
+
+                # Record LLM first-sentence latency + first-token latency
+                if not full_reply:
+                    llm_first_sentence_ms = int((time.time() - t0) * 1000)
+                    llm_first_token_ms = get_last_llm_first_token_ms()
+                    agent_name = llm.agent_name
+                    logger.info("LLM first sentence (%dms, first_token=%dms, agent=%s): %s",
+                                llm_first_sentence_ms, llm_first_token_ms,
+                                agent_name or 'unknown', sentence[:60])
+
+                full_reply += sentence
+
+                # Publish accumulated reply to frontend (each update replaces the previous)
+                try:
+                    data_queue.put_nowait(("agent_speech", {"text": full_reply, "agent_name": agent_name}))
+                except asyncio.QueueFull:
+                    pass
+
+                # Speak this sentence via TTS
+                if sess is not None and sess._started and not sess._closing:
+                    async with _speak_lock:
+                        try:
+                            reset_tts_api_durations()
+                            handle = sess.say(sentence, allow_interruptions=False)
+                            await asyncio.wait_for(handle.wait_for_playout(), timeout=25.0)
+
+                            api_ms = get_last_tts_api_duration_ms()
+                            fc_ms = get_last_tts_first_chunk_ms()
+                            tts_total_api_ms += api_ms
+                            if not first_sentence_spoken:
+                                tts_first_chunk_ms = fc_ms
+                            first_sentence_spoken = True
+                            logger.info("TTS sentence done (api=%dms, first_chunk=%dms): %s",
+                                        api_ms, fc_ms, sentence[:40])
+                        except asyncio.TimeoutError:
+                            logger.warning("TTS playout timed out for sentence: %s", sentence[:40])
+                        except Exception as e:
+                            logger.warning("TTS say failed: %s", e, exc_info=True)
+
+            agent_call_id = llm.agent_call_id
+
+            if not full_reply:
+                logger.warning("LLM stream returned empty response")
                 return
 
-            agent_call_id = response.agent_call_id if hasattr(response, 'agent_call_id') else ''
-            agent_name = response.agent_name if hasattr(response, 'agent_name') else ''
-            logger.info("Direct LLM reply (%dms, callId=%s, agent=%s): %s", llm_duration_ms, agent_call_id[:12] if agent_call_id else 'none', agent_name or 'unknown', reply[:80])
+            llm_duration_ms = int((time.time() - t0) * 1000)
+            total_duration_ms = llm_duration_ms  # total = LLM stream + all TTS (already waited)
 
-            # Publish agent reply to frontend IMMEDIATELY after LLM returns,
-            # before TTS playout. This ensures correct ordering with user_speech.
-            _published_agent_texts.add(reply)
-            try:
-                data_queue.put_nowait(("agent_speech", {"text": reply, "agent_name": agent_name}))
-            except asyncio.QueueFull:
-                logger.warning("Data queue full, dropping agent_speech")
+            # TTFA (Time to First Audio): user stopped speaking → first audio heard
+            # = ASR time + LLM first sentence time + TTS first chunk time
+            ttfa_ms = stt_duration_ms + llm_first_sentence_ms + tts_first_chunk_ms
 
-            tts_api_ms = 0
-            tts_playout_ms = 0
-            if sess is not None and sess._started and not sess._closing:
-                async with _speak_lock:
-                    _t_lock = time.time()
-                    logger.info("Speaking via TTS (locked, wait=%.0fms)...", (_t_lock - t1) * 1000)
-                    try:
-                        # Phase 1: TTS API call (synthesize audio from text)
-                        # Note: sess.say() returns immediately (schedules speech).
-                        # Actual MiMo TTS API time is tracked inside mimo_tts.py.
-                        handle = sess.say(reply, allow_interruptions=False)
-                        logger.info("TTS: sess.say() returned, handle=%s", handle)
+            logger.info("Latency: TTFA=%dms (ASR=%d + LLM_1st=%d + TTS_first=%d), LLM_first_token=%dms, total=%dms",
+                        ttfa_ms, stt_duration_ms, llm_first_sentence_ms,
+                        tts_first_chunk_ms, llm_first_token_ms, total_duration_ms)
 
-                        # Phase 2: Wait for audio playout to finish on client
-                        # Cap playout wait at 25s (was 15s) — long replies can
-                        # generate 15-20s of audio that needs time to play.
-                        playout_start = time.time()
-                        logger.info("TTS: waiting for playout (timeout=25s)...")
-                        await asyncio.wait_for(handle.wait_for_playout(), timeout=25.0)
-                        tts_playout_ms = int((time.time() - playout_start) * 1000)
-                        # Read actual TTS API time from the plugin
-                        tts_api_ms = get_last_tts_api_duration_ms()
-                        logger.info("TTS playback completed (api=%dms, playout=%dms)", tts_api_ms, tts_playout_ms)
-                    except asyncio.TimeoutError:
-                        tts_playout_ms = int((time.time() - playout_start) * 1000)
-                        tts_api_ms = get_last_tts_api_duration_ms()
-                        logger.warning("TTS playout timed out after %dms (api=%dms), continuing", tts_playout_ms, tts_api_ms)
-                    except Exception as e:
-                        logger.warning("TTS say failed: %s", e)
-                        tts_api_ms = get_last_tts_api_duration_ms()
-
-            tts_duration_ms = tts_api_ms + tts_playout_ms
-
-            t2 = time.time()
-            total_duration_ms = int((t2 - t0) * 1000)
-
-            # Publish latency data to frontend via LiveKit data message
+            # Publish latency data to frontend
             try:
                 data_queue.put_nowait(("voice_latency", {
                     "agent_name": agent_name,
                     "stt_time_ms": stt_duration_ms,
-                    "llm_time_ms": llm_duration_ms,
-                    "tts_time_ms": tts_duration_ms,
-                    "tts_api_ms": tts_api_ms,
-                    "tts_playout_ms": tts_playout_ms,
+                    "llm_time_ms": llm_first_sentence_ms,
+                    "llm_first_token_ms": llm_first_token_ms,
+                    "tts_time_ms": tts_total_api_ms,
+                    "tts_first_chunk_ms": tts_first_chunk_ms,
+                    "ttfa_ms": ttfa_ms,
                     "total_time_ms": total_duration_ms,
                 }))
             except asyncio.QueueFull:
                 pass
 
-            # POST timing data to AICC backend asynchronously
+            # POST latency to backend
             asyncio.create_task(_post_latency_data(
                 session_id=_current_session_id[0],
                 agent_call_id=agent_call_id,
                 stt_time_ms=stt_duration_ms,
-                llm_time_ms=llm_duration_ms,
-                tts_time_ms=tts_duration_ms,
-                tts_api_ms=tts_api_ms,
-                tts_playout_ms=tts_playout_ms,
+                llm_time_ms=llm_first_sentence_ms,
+                llm_first_token_ms=llm_first_token_ms,
+                tts_time_ms=tts_total_api_ms,
+                tts_first_chunk_ms=tts_first_chunk_ms,
+                ttfa_ms=ttfa_ms,
                 total_time_ms=total_duration_ms,
                 user_text=text,
-                agent_reply=reply,
+                agent_reply=full_reply,
             ))
 
         except Exception as e:
-            logger.error("_handle_user_speech failed: %s", e)
+            logger.error("_handle_user_speech failed: %s", e, exc_info=True)
         finally:
             _is_speaking[0] = False
 
@@ -573,9 +630,10 @@ async def main():
         agent_call_id: str,
         stt_time_ms: int,
         llm_time_ms: int,
+        llm_first_token_ms: int,
         tts_time_ms: int,
-        tts_api_ms: int,
-        tts_playout_ms: int,
+        tts_first_chunk_ms: int,
+        ttfa_ms: int,
         total_time_ms: int,
         user_text: str,
         agent_reply: str,
@@ -588,9 +646,10 @@ async def main():
                 "timestamp": datetime.now().isoformat(),
                 "stt_time_ms": stt_time_ms,
                 "llm_time_ms": llm_time_ms,
+                "llm_first_token_ms": llm_first_token_ms,
                 "tts_time_ms": tts_time_ms,
-                "tts_api_ms": tts_api_ms,
-                "tts_playout_ms": tts_playout_ms,
+                "tts_first_chunk_ms": tts_first_chunk_ms,
+                "ttfa_ms": ttfa_ms,
                 "total_time_ms": total_time_ms,
                 "user_text": user_text[:200],
                 "agent_reply": agent_reply[:200],
@@ -760,6 +819,11 @@ async def main():
                     logger.info("Restart needed (new user), closing current session...")
                     with contextlib.suppress(Exception):
                         await session.aclose()
+                    # Clean up TTS HTTP connections on restart too
+                    _tts_obj = getattr(session, 'tts', None)
+                    if _tts_obj and hasattr(_tts_obj, 'aclose'):
+                        with contextlib.suppress(Exception):
+                            await _tts_obj.aclose()
                     break
 
             if close_fut.done():
@@ -769,9 +833,14 @@ async def main():
         else:
             logger.info("Agent session start failed, cleaning up...")
 
-        # Clean up the current session
+        # Clean up the current session and TTS HTTP connections
         with contextlib.suppress(Exception):
             await session.aclose()
+        # Close reusable HTTP session in TTS plugin to avoid connection leaks
+        tts_obj = getattr(session, 'tts', None)
+        if tts_obj and hasattr(tts_obj, 'aclose'):
+            with contextlib.suppress(Exception):
+                await tts_obj.aclose()
 
         # Check if we need to restart for a new user
         if _restart_needed[0]:

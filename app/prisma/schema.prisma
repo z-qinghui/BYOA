@@ -64,6 +64,15 @@ model AgentCall {
   error         String?
   timestamp     DateTime @default(now())
 
+  // Voice latency breakdown (populated by Python agent via /api/v1/voice/latency)
+  sttTimeMs     Int      @default(0)
+  llmTimeMs     Int      @default(0)
+  llmFirstTokenMs    Int     @default(0)
+  ttsTimeMs      Int      @default(0)
+  ttsFirstChunkMs        Int     @default(0)
+  ttfaMs                 Int     @default(0)
+  totalTimeMs            Int     @default(0)
+
   @@index([sessionId])
   @@index([platform])
   @@index([timestamp])

@@ -9,12 +9,24 @@ This ensures:
 """
 
 import logging
+import re
+import time
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Optional, AsyncIterator
 
 import aiohttp
 
 logger = logging.getLogger("aicc-llm")
+
+# Chinese sentence-ending punctuation for streaming sentence boundary detection
+_SENTENCE_ENDINGS = re.compile(r'[。！？~\n]')
+
+# Timing: LLM first token latency (request sent → first content chunk received)
+_last_llm_first_token_ms = 0
+
+
+def get_last_llm_first_token_ms() -> int:
+    return _last_llm_first_token_ms
 
 
 @dataclass
@@ -41,6 +53,8 @@ class AiccLLM:
     def __init__(self, api_url: str = "http://localhost:5173", session_id: str = ""):
         self._api_url = api_url.rstrip("/")
         self._session_id = session_id
+        self._agent_call_id = ''
+        self._agent_name = ''
 
     def set_session_id(self, session_id: str):
         """Update the session ID for subsequent calls."""
@@ -186,3 +200,107 @@ class AiccLLM:
         except Exception as e:
             logger.error("AiccLLM (direct): unexpected error → %s", e)
             return AiccLLMResponse(content="抱歉，处理您的请求时出现了错误。")
+
+    async def chat_stream(self, text: str) -> AsyncIterator[str]:
+        """Streaming LLM call — POST to /api/v1/voice/chat/stream, yield complete sentences.
+
+        The SSE endpoint returns:
+          data: {"text": "chunk", "done": false, "agentName": "..."}
+          data: {"text": "", "done": true, "agentCallId": "..."}
+
+        This method accumulates text and yields when a sentence boundary
+        (Chinese punctuation) is detected, enabling the caller to feed
+        partial results to TTS before the full response is complete.
+        """
+        if not text:
+            yield "抱歉，我没有听清楚，请再说一遍。"
+            return
+
+        if not self._session_id:
+            yield "语音服务正在初始化，请稍后再试。"
+            return
+
+        logger.info("AiccLLM (stream): sending to AICC backend → %s", text[:80])
+
+        global _last_llm_first_token_ms
+        _last_llm_first_token_ms = 0
+
+        try:
+            async with aiohttp.ClientSession() as session:
+                llm_req_start = time.time()
+                async with session.post(
+                    f"{self._api_url}/api/v1/voice/chat/stream",
+                    json={"session_id": self._session_id, "text": text},
+                    timeout=aiohttp.ClientTimeout(total=30),
+                ) as resp:
+                    if resp.status != 200:
+                        error_text = await resp.text()
+                        logger.error("AICC stream returned %s: %s", resp.status, error_text)
+                        yield "客服系统暂时繁忙，请稍后再试。"
+                        return
+
+                    self._agent_call_id = ''
+                    self._agent_name = ''
+                    buffer = ''  # accumulate text until sentence boundary
+                    first_token_recorded = False
+
+                    async for line in resp.content:
+                        line = line.strip()
+                        if not line or not line.startswith(b"data: "):
+                            continue
+
+                        import json
+                        try:
+                            chunk = json.loads(line[6:])
+                        except Exception:
+                            continue
+
+                        if chunk.get('agentName'):
+                            self._agent_name = chunk['agentName']
+                        if chunk.get('agentCallId'):
+                            self._agent_call_id = chunk['agentCallId']
+
+                        text_part = chunk.get('text', '')
+                        if text_part:
+                            if not first_token_recorded:
+                                _last_llm_first_token_ms = int((time.time() - llm_req_start) * 1000)
+                                first_token_recorded = True
+                                logger.info("AiccLLM (stream): first token → %dms", _last_llm_first_token_ms)
+                            buffer += text_part
+                            # Yield complete sentences
+                            while True:
+                                match = _SENTENCE_ENDINGS.search(buffer)
+                                if not match:
+                                    break
+                                end = match.end()
+                                sentence = buffer[:end].strip()
+                                buffer = buffer[end:]
+                                if sentence:
+                                    logger.info("AiccLLM (stream): sentence → %s", sentence[:60])
+                                    yield sentence
+
+                        if chunk.get('done'):
+                            break
+
+                    # Flush remaining text (no trailing punctuation)
+                    if buffer.strip():
+                        logger.info("AiccLLM (stream): flush → %s", buffer.strip()[:60])
+                        yield buffer.strip()
+
+        except aiohttp.ClientConnectorError as e:
+            logger.error("AiccLLM (stream): cannot reach backend → %s", e)
+            yield "语音服务连接失败，请检查网络后重试。"
+        except aiohttp.ServerTimeoutError as e:
+            logger.error("AiccLLM (stream): timeout → %s", e)
+            yield "语音服务响应超时，请稍后重试。"
+        except Exception as e:
+            logger.error("AiccLLM (stream): unexpected error → %s", e)
+            yield "抱歉，处理您的请求时出现了错误。"
+
+    @property
+    def agent_call_id(self) -> str:
+        return self._agent_call_id
+
+    @property
+    def agent_name(self) -> str:
+        return self._agent_name

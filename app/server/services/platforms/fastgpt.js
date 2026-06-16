@@ -15,21 +15,18 @@ class FastGPTClient extends BaseAgentClient {
     this.baseUrl = config.fastgptBaseUrl;
   }
 
-  async chat(agentConfig, messages, sessionId) {
-    // 消息直接透传给 FastGPT，system prompt 由用户在 FastGPT 平台侧自行配置
+  _buildBody(messages, sessionId, stream = false) {
     const history = messages.map(m => ({
       role: m.role === 'user' ? 'user' : 'assistant',
       content: m.content,
     }));
+    const body = { variables: {}, messages: history, stream };
+    if (sessionId) body.chatId = sessionId;
+    return body;
+  }
 
-    const body = {
-      variables: {},
-      messages: history,
-    };
-    // 测试连接不传 chatId（FastGPT 自动生成），真实会话用 sessionId 隔离
-    if (sessionId) {
-      body.chatId = sessionId;
-    }
+  async chat(agentConfig, messages, sessionId) {
+    const body = this._buildBody(messages, sessionId, false);
 
     try {
       logger.info('FastGPT', `Calling ${this.baseUrl}/v1/chat/completions`, { agentId: agentConfig.agentId });
@@ -66,6 +63,57 @@ class FastGPTClient extends BaseAgentClient {
         throw new AgentAPIError(`FastGPT API error: ${err.response.status} ${err.response.statusText}`, 'fastgpt');
       }
       throw new AgentAPIError(`FastGPT request failed: ${err.message}`, 'fastgpt');
+    }
+  }
+
+  /**
+   * Streaming variant — FastGPT uses OpenAI-compatible SSE format.
+   */
+  async *chatStream(agentConfig, messages, sessionId) {
+    const body = this._buildBody(messages, sessionId, true);
+
+    try {
+      logger.info('FastGPT', `Streaming ${this.baseUrl}/v1/chat/completions`);
+
+      const response = await axios.post(
+        `${this.baseUrl}/v1/chat/completions`,
+        body,
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${agentConfig.apiKey}`,
+          },
+          timeout: 30000,
+          responseType: 'stream',
+        }
+      );
+
+      let buffer = '';
+      for await (const chunk of response.data) {
+        buffer += chunk.toString();
+        const lines = buffer.split('\n');
+        buffer = lines.pop();
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed || !trimmed.startsWith('data: ')) continue;
+          const data = trimmed.slice(6);
+          if (data === '[DONE]') return;
+
+          try {
+            const parsed = JSON.parse(data);
+            const delta = parsed.choices?.[0]?.delta;
+            if (delta?.content) {
+              yield { text: delta.content, done: false, platform: 'fastgpt' };
+            }
+          } catch { /* skip malformed */ }
+        }
+      }
+    } catch (err) {
+      if (err instanceof AgentAPIError) throw err;
+      logger.warn('FastGPT', `Stream error, falling back: ${err.message}`);
+      const result = await this.chat(agentConfig, messages, sessionId);
+      yield { text: result.content, done: true, platform: 'fastgpt' };
     }
   }
 }

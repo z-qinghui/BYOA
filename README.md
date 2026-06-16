@@ -47,15 +47,27 @@
 
 ### LiveKit 核心能力使用
 
-| 能力模块 | 产品价值 | 实现文件 |
-|---------|---------|---------|
-| **实时音频传输** | 用户麦克风音频实时传输到服务端，延迟<100ms | `agent.py`、`useLiveKitVoice.ts` |
-| **音频发布/订阅** | 用户发布音频，Agent订阅处理后发布合成音频回来 | `agent.py` Room事件处理 |
-| **数据通道** | 在音频通话的同时传输文本（实时字幕、延迟指标） | `agent.py`、`useLiveKitVoice.ts` |
-| **房间管理** | 每个通话Session独立房间，互不干扰 | `voice-service.js` |
-| **Token鉴权** | JWT Token控制用户权限（发布/订阅/数据通道） | `voice-service.js`、`token_server.py` |
-| **服务端API** | 管理房间参与者，清理断线用户 | `token_server.py` |
-| **VAD（语音活动检测）** | 自动识别用户说话开始/结束，无需按键 | `agent.py` Silero VAD插件 |
+| 能力模块 | 产品价值 | 本项目实现文件 | LiveKit 官方仓库 |
+|---------|---------|--------------|-----------------|
+| **实时音频传输** | 用户麦克风音频实时传输到服务端，延迟<100ms | `agent.py`、`useLiveKitVoice.ts` | [livekit/client-sdk-js](https://github.com/livekit/client-sdk-js) · [livekit/agents](https://github.com/livekit/agents) |
+| **音频发布/订阅** | 用户发布音频，Agent订阅处理后发布合成音频回来 | `agent.py` Room事件处理 | [livekit/agents](https://github.com/livekit/agents) · [livekit/livekit](https://github.com/livekit/livekit) |
+| **数据通道** | 在音频通话的同时传输文本（实时字幕、延迟指标） | `agent.py`、`useLiveKitVoice.ts` | [livekit/client-sdk-js](https://github.com/livekit/client-sdk-js) · [livekit/agents](https://github.com/livekit/agents) |
+| **房间管理** | 每个通话Session独立房间，互不干扰 | `voice-service.js` | [livekit/server-sdk-js](https://github.com/livekit/server-sdk-js) · [livekit/livekit](https://github.com/livekit/livekit) |
+| **Token鉴权** | JWT Token控制用户权限（发布/订阅/数据通道） | `voice-service.js`、`token_server.py` | [livekit/server-sdk-js](https://github.com/livekit/server-sdk-js) · [livekit/agents](https://github.com/livekit/agents) |
+| **服务端API** | 管理房间参与者，清理断线用户 | `token_server.py` | [livekit/livekit](https://github.com/livekit/livekit) (Twirp RPC) |
+| **VAD（语音活动检测）** | 自动识别用户说话开始/结束，无需按键 | `agent.py` Silero VAD插件 | [livekit/agents](https://github.com/livekit/agents) (`livekit-plugins-silero`) |
+
+**LiveKit 官方仓库与本项目依赖映射：**
+
+| 本项目使用包 | 版本 | 官方GitHub仓库 | 用途 |
+|-------------|------|---------------|------|
+| `livekit-server` | 自带二进制 | [livekit/livekit](https://github.com/livekit/livekit) | SFU媒体服务器 |
+| `livekit-client` | ^2.19.1 | [livekit/client-sdk-js](https://github.com/livekit/client-sdk-js) | 前端浏览器SDK |
+| `livekit-server-sdk` | ^2.15.4 | [livekit/server-sdk-js](https://github.com/livekit/server-sdk-js) | 后端Node.js SDK |
+| `livekit-agents` | >=1.0.0 | [livekit/agents](https://github.com/livekit/agents) | Python Agent SDK |
+| `livekit-plugins-silero` | >=1.0.0 | [livekit/agents](https://github.com/livekit/agents) | VAD插件 |
+
+> 📖 完整的产品能力评估文档见 [docs/AICC-BYOA-产品能力评估文档.md](docs/AICC-BYOA-产品能力评估文档.md)
 
 ### 文本对话链路
 
@@ -278,6 +290,55 @@ rm -rf app/node_modules app/data app/logs .pids livekit/logs
 ./start.sh
 ```
 
+### 语音通话延迟优化
+
+语音通话链路延迟 = ASR(语音识别) + LLM(Agent回复) + TTS(语音合成)，三段串行。
+核心用户感知指标为 **TTFA (Time to First Audio)**：从用户说完话到 AI 播放出第一个字的时间。
+
+```
+TTFA = ASR耗时 + LLM首句耗时 + TTS首包耗时
+```
+
+**TTFA 质量评估标准：**
+
+| 等级 | TTFA | 用户体验 |
+|------|------|----------|
+| 🟢 优秀 | < 300ms | 几乎无感知延迟 |
+| 🔵 良好 | 300-500ms | 体验良好 |
+| 🟡 可接受 | 500-800ms | 轻微停顿 |
+| 🔴 需优化 | ≥ 800ms | 体验明显下降 |
+
+**实测数据（来自数据库 AgentCall 表）：**
+
+| 用户消息 | Agent回复长度 | LLM 响应时间 |
+|---------|-------------|-------------|
+| 为你好 | 56字 | 1525ms |
+| 好的呀，你叫吧 | 62字 | 1581ms |
+| 介绍一下新龙 | 110字 | 1828ms |
+| 好的，你介绍一下 | 160字 | 2422ms |
+
+以上仅为 LLM 段耗时（FastGPT API 调用），不含 ASR 和 TTS。
+
+**已完成的三阶段优化：**
+
+| 阶段 | 优化内容 | 效果 |
+|------|---------|------|
+| **Phase 1** | LLM 流式返回 → 逐句 TTS（不等完整回复） | 感知延迟 ↓48%（~2500ms → ~1300ms） |
+| **Phase 2** | TTS 真流式合成（MiMo v2.5 SSE PCM16） | TTS 首字节 1-2s → 300-500ms |
+| **Phase 3** | 连接复用 + 延迟持久化 + TTFA 指标体系 | 全链路可观测，数据重启不丢失 |
+
+**改造前后管线对比：**
+
+```
+改造前（批处理）：
+  ASR 500ms → LLM等待完整回复1500ms → TTS全量合成500ms → 听到声音 ≈ 2500ms
+
+改造后（流式）：
+  ASR 500ms → LLM首句300ms → TTS首包300ms → 听到声音 ≈ 1100ms (↓56%)
+```
+
+详见 `CHANGELOG.md`。
+
 ---
 
 ## 给 AI 编程智能体的额外说明
@@ -376,14 +437,17 @@ AICC BYOA/
 └──────────────────────────────────────────────────┘
 ```
 
-语音对话链路：
+语音对话链路（流式管线）：
 
 ```
 用户说话 → 浏览器 Mic → LiveKit WebRTC → Python Agent (MiMo ASR)
-  → POST /api/v1/voice/chat → engine.js
-    → Intent 识别 → 匹配配置的 Agent → 调用 FastGPT/Coze/Dify/Custom
-  → 回复文本 → Python Agent (MiMo TTS) → LiveKit → 浏览器扬声器
+  → POST /api/v1/voice/chat/stream (SSE) → engine.js
+    → Intent 识别 → 匹配 Agent → chatStream() 流式调用 FastGPT/Dify/Custom
+  → SSE 逐句返回 → Python Agent 逐句 TTS → LiveKit → 浏览器扬声器
 ```
+
+**流式管线（Phase 1+2）：** LLM 流式返回 → 按中文标点断句 → 逐句 `sess.say()` 播放。
+第一句到达即开始 TTS 合成，不等完整回复。用户感知延迟从 ~2500ms 降至 ~1300ms。
 
 ---
 

@@ -106,9 +106,11 @@ if [ -f ".venv/bin/python" ]; then
   fi
 
   # 5b. Voice Agent — via run_agent.sh wrapper (auto-restarts on config change, exit code 42)
-  # Only start if wrapper is not already running (token_server restarts agent internally)
+  # Check BOTH wrapper PID and agent PID to prevent duplicate processes
   if [ -f /tmp/run_agent_wrapper.pid ] && kill -0 "$(cat /tmp/run_agent_wrapper.pid)" 2>/dev/null; then
     warn "Voice Agent wrapper 已在运行 (PID $(cat /tmp/run_agent_wrapper.pid))"
+  elif [ -f /tmp/mimo-agent.pid ] && kill -0 "$(cat /tmp/mimo-agent.pid)" 2>/dev/null; then
+    warn "Voice Agent 已在运行 (PID $(cat /tmp/mimo-agent.pid))"
   else
     log "启动 Voice Agent..."
     mkdir -p logs

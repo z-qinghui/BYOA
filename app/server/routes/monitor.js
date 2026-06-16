@@ -44,6 +44,7 @@ router.get('/calls', async (req, res, next) => {
     const calls = await db.getAgentCalls(sessionId || null, limit);
 
     // Merge voice latency data for voice channel calls
+    // Try in-memory store first (current session), fall back to persisted AgentCall fields (post-restart)
     const enriched = calls.map(call => {
       if (call.channel === 'voice') {
         const latency = latencyStore.getByCallId(call.id);
@@ -53,10 +54,26 @@ router.get('/calls', async (req, res, next) => {
             voiceLatency: {
               stt_time_ms: latency.stt_time_ms,
               llm_time_ms: latency.llm_time_ms,
+              llm_first_token_ms: latency.llm_first_token_ms || 0,
               tts_time_ms: latency.tts_time_ms,
-              tts_api_ms: latency.tts_api_ms || 0,
-              tts_playout_ms: latency.tts_playout_ms || 0,
+              tts_first_chunk_ms: latency.tts_first_chunk_ms || 0,
+              ttfa_ms: latency.ttfa_ms || 0,
               total_time_ms: latency.total_time_ms,
+            },
+          };
+        }
+        // Fallback: use persisted fields from AgentCall (survives restarts)
+        if (call.totalTimeMs > 0) {
+          return {
+            ...call,
+            voiceLatency: {
+              stt_time_ms: call.sttTimeMs,
+              llm_time_ms: call.llmTimeMs,
+              llm_first_token_ms: call.llmFirstTokenMs || 0,
+              tts_time_ms: call.ttsTimeMs,
+              tts_first_chunk_ms: call.ttsFirstChunkMs || 0,
+              ttfa_ms: call.ttfaMs || 0,
+              total_time_ms: call.totalTimeMs,
             },
           };
         }

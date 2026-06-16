@@ -471,31 +471,70 @@ function CallsTable({ calls }: { calls: AgentCall[] }) {
                                     <div className="flex items-center gap-1.5 mb-3">
                                       <Timer size={12} className="text-[#7B61FF]" />
                                       <span className="text-[11px] text-[#7B61FF] uppercase tracking-wider">
-                                        ASR-LLM-TTS 全链路耗时
+                                        语音全链路耗时
                                       </span>
                                       {call.voiceLatency && (
                                         <span className="text-[9px] text-[#4A5068] ml-auto">
-                                          各节点耗时占比分析
+                                          用户开口 → 听到回复
                                         </span>
                                       )}
                                     </div>
 
                                     {call.voiceLatency ? (
                                       <>
+                                        {/* TTFA — hero metric */}
+                                        {(() => {
+                                          const ttfa = call.voiceLatency.ttfa_ms || 0
+                                          if (ttfa <= 0) return null
+                                          let level: { label: string; color: string; bg: string; border: string }
+                                          if (ttfa < 800) {
+                                            level = { label: '优秀', color: '#00E5A0', bg: 'rgba(0,229,160,0.08)', border: 'rgba(0,229,160,0.25)' }
+                                          } else if (ttfa < 1500) {
+                                            level = { label: '良好', color: '#38F8FF', bg: 'rgba(56,248,255,0.06)', border: 'rgba(56,248,255,0.2)' }
+                                          } else if (ttfa < 2500) {
+                                            level = { label: '可接受', color: '#FFB020', bg: 'rgba(255,176,32,0.06)', border: 'rgba(255,176,32,0.2)' }
+                                          } else {
+                                            level = { label: '需优化', color: '#FF4757', bg: 'rgba(255,71,87,0.06)', border: 'rgba(255,71,87,0.2)' }
+                                          }
+                                          return (
+                                            <div className="mb-3 p-2.5 rounded-lg text-center" style={{ background: level.bg, border: `1px solid ${level.border}` }}>
+                                              <p className="text-[9px] uppercase tracking-wider mb-0.5" style={{ color: level.color }}>
+                                                首字响应时长 (TTFA) · <span className="font-semibold">{level.label}</span>
+                                              </p>
+                                              <p className="text-2xl font-mono font-bold" style={{ color: level.color }}>
+                                                {ttfa}<span className="text-sm ml-0.5">ms</span>
+                                              </p>
+                                              <p className="text-[8px] text-[#4A5068] mt-1">
+                                                用户说完 → 听到第一个字（ASR {call.voiceLatency.stt_time_ms} + LLM {call.voiceLatency.llm_time_ms} + TTS首包 {call.voiceLatency.tts_first_chunk_ms}）
+                                              </p>
+                                              <div className="flex justify-center gap-3 mt-1.5 text-[7px] text-[#4A5068]">
+                                                <span><span className="inline-block w-1.5 h-1.5 rounded-full bg-[#00E5A0] mr-0.5" />优秀 &lt;800</span>
+                                                <span><span className="inline-block w-1.5 h-1.5 rounded-full bg-[#38F8FF] mr-0.5" />良好 &lt;1500</span>
+                                                <span><span className="inline-block w-1.5 h-1.5 rounded-full bg-[#FFB020] mr-0.5" />可接受 &lt;2500</span>
+                                                <span><span className="inline-block w-1.5 h-1.5 rounded-full bg-[#FF4757] mr-0.5" />需优化 ≥2500</span>
+                                              </div>
+                                            </div>
+                                          )
+                                        })()}
+
                                         {/* Latency metric cards */}
-                                        <div className="grid grid-cols-5 gap-2 mb-3">
+                                        <div className="grid grid-cols-4 gap-2 mb-3">
                                           {[
                                             { label: 'ASR', desc: '语音识别', value: call.voiceLatency.stt_time_ms, color: '#FF6B6B' },
-                                            { label: 'LLM', desc: '大模型推理', value: call.voiceLatency.llm_time_ms, color: '#38F8FF' },
-                                            { label: 'TTS-API', desc: '语音合成', value: call.voiceLatency.tts_api_ms || 0, color: '#7B61FF' },
-                                            { label: 'TTS-播放', desc: '音频播放', value: call.voiceLatency.tts_playout_ms || 0, color: '#B794F4' },
-                                            { label: '总计', desc: '端到端延迟', value: call.voiceLatency.total_time_ms, color: '#00E5A0' },
+                                            { label: 'LLM', desc: '大模型推理', value: call.voiceLatency.llm_time_ms, subValue: call.voiceLatency.llm_first_token_ms, subLabel: '首token', color: '#38F8FF' },
+                                            { label: 'TTS', desc: '语音合成', value: call.voiceLatency.tts_time_ms, subValue: call.voiceLatency.tts_first_chunk_ms, subLabel: '首包', color: '#7B61FF' },
+                                            { label: '总计', desc: 'TTS播放完毕', value: call.voiceLatency.total_time_ms, color: '#00E5A0' },
                                           ].map((item) => (
                                             <div key={item.label} className="text-center p-2 rounded bg-[rgba(10,10,18,0.4)]">
                                               <p className="text-[9px] text-[#4A5068] mb-0.5">{item.label}</p>
                                               <p className="text-xs font-mono font-semibold" style={{ color: item.color }}>
                                                 {item.value}<span className="text-[9px]">ms</span>
                                               </p>
+                                              {item.subValue != null && item.subValue > 0 && (
+                                                <p className="text-[8px] font-mono" style={{ color: `${item.color}99` }}>
+                                                  {item.subLabel}: {item.subValue}ms
+                                                </p>
+                                              )}
                                               <p className="text-[8px] text-[#4A5068] mt-0.5 leading-tight">{item.desc}</p>
                                             </div>
                                           ))}
@@ -506,16 +545,13 @@ function CallsTable({ calls }: { calls: AgentCall[] }) {
                                           const total = call.voiceLatency.total_time_ms || 1
                                           const sttPct = Math.round((call.voiceLatency.stt_time_ms / total) * 100)
                                           const llmPct = Math.round((call.voiceLatency.llm_time_ms / total) * 100)
-                                          const ttsApiMs = call.voiceLatency.tts_api_ms || 0
-                                          const ttsPlayoutMs = call.voiceLatency.tts_playout_ms || 0
-                                          const ttsApiPct = Math.round((ttsApiMs / total) * 100)
-                                          const ttsPlayoutPct = Math.max(100 - sttPct - llmPct - ttsApiPct, 1)
+                                          const ttsPct = Math.max(100 - sttPct - llmPct, 1)
                                           const segments = [
                                             { pct: Math.max(sttPct, 1), color: '#FF6B6B', label: 'ASR', ms: call.voiceLatency.stt_time_ms },
                                             { pct: Math.max(llmPct, 1), color: '#38F8FF', label: 'LLM', ms: call.voiceLatency.llm_time_ms },
-                                            { pct: Math.max(ttsApiPct, 1), color: '#7B61FF', label: 'TTS-API', ms: ttsApiMs },
-                                            { pct: Math.max(ttsPlayoutPct, 1), color: '#B794F4', label: 'TTS-播放', ms: ttsPlayoutMs },
+                                            { pct: Math.max(ttsPct, 1), color: '#7B61FF', label: 'TTS', ms: call.voiceLatency.tts_time_ms },
                                           ]
+                                          const firstChunk = call.voiceLatency.tts_first_chunk_ms || 0
                                           return (
                                             <>
                                               <div className="h-3 bg-[rgba(56,248,255,0.06)] rounded-full overflow-hidden flex mb-2">
@@ -535,6 +571,12 @@ function CallsTable({ calls }: { calls: AgentCall[] }) {
                                                     {seg.label}: {seg.ms}ms ({seg.pct}%)
                                                   </span>
                                                 ))}
+                                                {firstChunk > 0 && (
+                                                  <span className="flex items-center gap-1">
+                                                    <span className="w-2 h-2 rounded-full inline-block bg-[#B794F4]" />
+                                                    TTS首包: {firstChunk}ms
+                                                  </span>
+                                                )}
                                               </div>
                                             </>
                                           )

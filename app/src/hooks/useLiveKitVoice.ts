@@ -37,9 +37,10 @@ export interface VoiceLatencyEntry {
   agent_name: string;
   stt_time_ms: number;
   llm_time_ms: number;
+  llm_first_token_ms: number;  // LLM time-to-first-token
   tts_time_ms: number;
-  tts_api_ms: number;      // TTS API synthesis time only
-  tts_playout_ms: number;  // Audio playout (client consumption) time
+  tts_first_chunk_ms: number;  // TTS time-to-first-chunk
+  ttfa_ms: number;             // Time to First Audio (user stops speaking → first audio)
   total_time_ms: number;
   timestamp: number;
 }
@@ -130,23 +131,35 @@ export function useLiveKitVoice() {
               },
             ]);
           } else if (data.type === 'agent_speech' && data.text) {
-            // Client-side dedup: skip if we've seen this exact text before
-            if (recentTextsRef.current.has(data.text)) return;
-            recentTextsRef.current.add(data.text);
-            if (recentTextsRef.current.size > 50) recentTextsRef.current.clear();
             // Update current agent name from data message
             if (data.agent_name) {
               setCurrentAgentName(data.agent_name);
             }
-            setTranscripts((prev) => [
-              ...prev,
-              {
-                id: `agt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                speaker: 'agent',
-                text: data.text,
-                timestamp: Date.now(),
-              },
-            ]);
+            // Streaming: if the last transcript is from the same agent, update it
+            // (the agent sends accumulated text on each sentence). Otherwise add new.
+            setTranscripts((prev) => {
+              const last = prev[prev.length - 1];
+              if (last && last.speaker === 'agent' && last.text !== data.text) {
+                // Update the last agent message with the longer accumulated text
+                return prev.map((t, i) =>
+                  i === prev.length - 1 ? { ...t, text: data.text, timestamp: Date.now() } : t
+                );
+              }
+              if (last && last.speaker === 'agent' && last.text === data.text) {
+                // Exact duplicate, skip
+                return prev;
+              }
+              // New agent response
+              return [
+                ...prev,
+                {
+                  id: `agt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  speaker: 'agent',
+                  text: data.text,
+                  timestamp: Date.now(),
+                },
+              ];
+            });
           } else if (data.type === 'voice_latency') {
             // Update current agent name from latency data
             if (data.agent_name) {
@@ -157,9 +170,10 @@ export function useLiveKitVoice() {
                 agent_name: data.agent_name || '',
                 stt_time_ms: data.stt_time_ms || 0,
                 llm_time_ms: data.llm_time_ms || 0,
+                llm_first_token_ms: data.llm_first_token_ms || 0,
                 tts_time_ms: data.tts_time_ms || 0,
-                tts_api_ms: data.tts_api_ms || 0,
-                tts_playout_ms: data.tts_playout_ms || 0,
+                tts_first_chunk_ms: data.tts_first_chunk_ms || 0,
+                ttfa_ms: data.ttfa_ms || 0,
                 total_time_ms: data.total_time_ms || 0,
                 timestamp: Date.now(),
               },

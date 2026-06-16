@@ -31,11 +31,25 @@ NUM_CHANNELS = 1
 
 # Timing tracking for monitoring
 _last_stt_api_duration_ms = 0
+# Timestamp when the first audio frame of current speech turn arrives
+_speech_start_time = 0.0
+# Timestamp when VAD detects silence (FlushSentinel) — marks "user stopped speaking"
+_vad_silence_time = 0.0
 
 
 def get_last_stt_duration_ms() -> int:
     """Return the duration (in ms) of the most recent STT API call."""
     return _last_stt_api_duration_ms
+
+
+def get_speech_start_time() -> float:
+    """Return the time.monotonic() when the first audio frame of current speech arrived."""
+    return _speech_start_time
+
+
+def get_vad_silence_time() -> float:
+    """Return the time.monotonic() when VAD detected silence (user stopped speaking)."""
+    return _vad_silence_time
 
 
 def _pcm_to_wav(pcm_data: bytes, sample_rate: int = SAMPLE_RATE) -> bytes:
@@ -221,6 +235,9 @@ class RecognizeStream(stt.RecognizeStream):
 
     def push_frame(self, frame: rtc.AudioFrame) -> None:
         """Override to accumulate frames before calling parent."""
+        global _speech_start_time
+        if not self._buffer:
+            _speech_start_time = time.monotonic()
         self._buffer.append(frame)
         # Debug: log when receiving audio frames
         if len(self._buffer) % 100 == 0:
@@ -323,7 +340,9 @@ class RecognizeStream(stt.RecognizeStream):
                 break
 
             if isinstance(data, stt.RecognizeStream._FlushSentinel):
-                logger.info("STT FlushSentinel received, processing %d frames", len(self._buffer))
+                global _vad_silence_time
+                _vad_silence_time = time.monotonic()
+                logger.info("STT FlushSentinel received (VAD silence), processing %d frames", len(self._buffer))
                 await _process_audio(list(self._buffer))
             else:
                 # data is already added in push_frame, just accumulate

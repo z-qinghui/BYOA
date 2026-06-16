@@ -13,7 +13,7 @@ echo "$$" > /tmp/run_agent_wrapper.pid
 
 while true; do
     echo "[$(date '+%H:%M:%S')] Starting agent..." >> "$AGENT_LOG"
-    $PYTHON -m src.agent
+    $PYTHON -u -m src.agent >> "$AGENT_LOG" 2>&1
     exit_code=$?
     echo "[$(date '+%H:%M:%S')] Agent exited with code $exit_code" >> "$AGENT_LOG"
     if [ "$exit_code" != "42" ]; then

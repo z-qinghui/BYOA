@@ -78,9 +78,10 @@ export interface AgentCall {
   voiceLatency?: {
     stt_time_ms: number;
     llm_time_ms: number;
+    llm_first_token_ms: number;
     tts_time_ms: number;
-    tts_api_ms: number;
-    tts_playout_ms: number;
+    tts_first_chunk_ms: number;
+    ttfa_ms: number;
     total_time_ms: number;
   };
 }
@@ -256,6 +257,7 @@ export interface VoiceLatencyEntry {
   timestamp: string;
   stt_time_ms: number;
   llm_time_ms: number;
+  llm_first_token_ms: number;
   tts_time_ms: number;
   total_time_ms: number;
   user_text: string;

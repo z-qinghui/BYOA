@@ -171,10 +171,16 @@ The voice call flow involves three components working together:
 
 ```
 用户说话 → 浏览器 Mic → LiveKit WebRTC → Python Agent (MiMo ASR)
-  → POST /api/v1/voice/chat → engine.js
-    → Intent 识别 → 匹配 Agent → 调用 FastGPT/Coze/Dify/Bailian/Custom
-  → 回复文本 → Python Agent (MiMo TTS) → LiveKit → 浏览器扬声器
+  → POST /api/v1/voice/chat/stream (SSE) → engine.js
+    → Intent 识别 → 匹配 Agent → chatStream() 流式调用 FastGPT/Dify/Custom
+  → SSE 逐句返回 → Python Agent 逐句 TTS → LiveKit → 浏览器扬声器
 ```
+
+**流式管线（Phase 1+2）：** LLM 流式返回 → 按中文标点断句 → 逐句 `sess.say()` 播放。
+第一句到达即开始 TTS 合成，不等完整回复。用户感知延迟从 ~2500ms 降至 ~1300ms。
+
+**平台流式支持：** Custom（OpenAI 兼容）、FastGPT、Dify 已实现 `chatStream()`。
+Coze、百炼仍走 batch `chat()`（`chatStream()` 默认回退到 batch）。
 
 ### Python Voice Agent (`livekit/src/`)
 
@@ -182,14 +188,17 @@ The voice call flow involves three components working together:
 |------|---------|
 | `agent.py` | Main agent: connects to LiveKit room, runs AgentSession with custom STT/TTS/LLM |
 | `mimo_stt.py` | MiMo ASR plugin — sends base64 WAV to MiMo `/v1/chat/completions` |
-| `mimo_tts.py` | MiMo TTS plugin — full text → single API call → PCM audio output |
-| `aicc_llm.py` | LLM plugin — routes voice dialog to AICC backend `POST /api/v1/voice/chat` |
+| `mimo_tts.py` | MiMo TTS plugin — streaming SSE (PCM16 per-chunk) + non-streaming (WAV fallback), connection reuse |
+| `aicc_llm.py` | LLM plugin — routes voice dialog to AICC backend `POST /api/v1/voice/chat/stream` (SSE) |
 | `token_server.py` | HTTP server on `:3001` — generates LiveKit tokens, manages voice/VAD/LLM config, restarts agent on config change |
 
 **Key architectural decisions (see CHANGELOG.md for details):**
 - `llm=None` in AgentSession — prevents SDK's built-in pipeline from creating conflicting speech handles
-- `TTSCapabilities(streaming=True)` — prevents SDK from wrapping TTS with StreamAdapter (which would serialize multi-sentence text into N API calls)
-- `SynthesizeStream._run()` accumulates all text tokens, then makes a single TTS API call
+- Streaming LLM → sentence TTS: `AiccLLM.chat_stream()` yields sentences via SSE, each sentence spoken via `sess.say()` immediately (no waiting for full response)
+- `TTSCapabilities(streaming=True)` — prevents SDK from wrapping TTS with StreamAdapter
+- `SynthesizeStream._run()` splits text by `_FlushSentinel` (sentence boundary), each sentence streams independently via SSE (`stream: true, audio.format: "pcm16"`), pushing PCM16 chunks as they arrive (first-chunk latency ~300-500ms)
+- `ChunkedStream._run()` preserves non-streaming path (WAV) for `sess.say()` compatibility
+- Connection reuse: `TTS._http_session` (aiohttp) shared across all synthesize calls, closed via `TTS.aclose()`
 - PID file (`/tmp/mimo-agent.pid`) prevents duplicate agent processes
 - Playout timeout: 25 seconds (accommodates long TTS audio)
 - Room name: `aicc-demo-room` (configured in `.env` and `voice-service.js`)
@@ -211,7 +220,11 @@ Each voice interaction round is timed at three points:
 - **LLM**: Round-trip from agent → `POST /api/v1/voice/chat` → agent
 - **TTS**: HTTP call duration measured inside `mimo_tts.py` (API time only, not playout)
 
-The agent POSTs these metrics to `POST /api/v1/voice/latency`, stored in `voice-latency-store.js` (in-memory ring buffer, 100 entries). The Monitor page displays them as stacked progress bars with ASR/LLM/TTS breakdown.
+The agent POSTs these metrics to `POST /api/v1/voice/latency`, stored in:
+- **Memory**: `voice-latency-store.js` ring buffer (100 entries, fast reads for Monitor page)
+- **SQLite**: `AgentCall` table (`sttTimeMs`, `llmTimeMs`, `ttsTimeMs`, `ttsFirstChunkMs`, `totalTimeMs` fields, matched by `agentCallId`)
+
+On write, latency is persisted to both. On read, Monitor page tries memory first, falls back to AgentCall fields (survives restarts).
 
 ---
 
@@ -303,7 +316,8 @@ Data auto-refreshes every 10 seconds. Backend APIs at `GET /api/v1/monitor/*` an
 | `POST` | `/api/v1/voice/start` | Generate LiveKit token + start voice session |
 | `POST` | `/api/v1/voice/stop` | Stop voice session |
 | `GET` | `/api/v1/voice/status` | Check voice session status |
-| `POST` | `/api/v1/voice/chat` | Voice dialog bridge (agent → engine) |
+| `POST` | `/api/v1/voice/chat` | Voice dialog bridge (agent → engine, batch) |
+| `POST` | `/api/v1/voice/chat/stream` | Voice dialog bridge (agent → engine, SSE streaming) |
 | `POST` | `/api/v1/voice/latency` | Record ASR/LLM/TTS timing |
 | `GET` | `/health` | Health check |
 
@@ -358,7 +372,7 @@ This codebase was built incrementally by AI agents (Kimi + Claude) in multiple p
 ### Reference Documents
 
 - **[`plan.md`](plan.md)** — Original implementation plan (7 stages)
-- **[`CHANGELOG.md`](CHANGELOG.md)** — Bug fix record. Covers: TTS silence root cause (dual speech conflict), TTS serial→parallel optimization, playout timeout, agent duplicate prevention, room name conflicts. **Read this before debugging voice issues.**
+- **[`CHANGELOG.md`](CHANGELOG.md)** — Bug fix record. Covers: TTS silence root cause (dual speech conflict), TTS serial→parallel optimization, playout timeout, agent duplicate prevention, room name conflicts, TTS streaming SSE rewrite (MiMo v2.5). **Read this before debugging voice issues.**
 
 ### Known Limitations
 

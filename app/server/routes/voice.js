@@ -124,17 +124,87 @@ router.post('/chat', async (req, res, next) => {
   }
 });
 
+// POST /api/v1/voice/chat/stream — SSE streaming variant for voice TTS pipeline
+router.post('/chat/stream', async (req, res) => {
+  try {
+    const { session_id, text } = req.body;
+
+    if (!session_id || !text) {
+      return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'session_id and text are required' } });
+    }
+
+    const session = await db.getSession(session_id);
+    if (!session) {
+      return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Session not found' } });
+    }
+
+    // Save user message
+    await db.addMessage({
+      sessionId: session_id,
+      role: 'user',
+      content: text,
+      channel: 'voice',
+    });
+
+    // SSE headers
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no', // nginx passthrough
+    });
+
+    const engine = require('../services/engine');
+    let fullReply = '';
+    let agentName = '';
+    let agentCallId = '';
+
+    for await (const chunk of engine.orchestrateStream(session_id, text, 'voice')) {
+      if (chunk.agentName) agentName = chunk.agentName;
+      if (chunk.agentCallId) agentCallId = chunk.agentCallId;
+      fullReply += chunk.text || '';
+
+      // Send SSE event
+      res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+
+      if (chunk.done && chunk.agentCallId) {
+        // Final signal — break after sending
+        break;
+      }
+    }
+
+    // Save agent reply to DB
+    if (fullReply) {
+      db.addMessage({
+        sessionId: session_id,
+        role: 'agent',
+        content: fullReply,
+        channel: 'voice',
+      }).catch(err => logger.error('Voice', `Failed to save agent message: ${err.message}`));
+    }
+
+    logger.info('Voice', `Voice stream completed for ${session_id}, agent=${agentName}, ${fullReply.length} chars`);
+    res.end();
+  } catch (err) {
+    logger.error('Voice', `Stream error: ${err.message}`);
+    if (!res.headersSent) {
+      res.status(500).json({ error: { code: 'INTERNAL', message: 'Stream failed' } });
+    } else {
+      res.end();
+    }
+  }
+});
+
 const latencyStore = require('../services/voice-latency-store');
 
 // POST /api/v1/voice/latency — Called by Python agent after each voice interaction
 router.post('/latency', async (req, res) => {
   try {
-    const { session_id, agent_call_id, timestamp, stt_time_ms, llm_time_ms, tts_time_ms, tts_api_ms, tts_playout_ms, total_time_ms, user_text, agent_reply } = req.body;
+    const { session_id, agent_call_id, timestamp, stt_time_ms, llm_time_ms, llm_first_token_ms, tts_time_ms, tts_first_chunk_ms, ttfa_ms, total_time_ms, user_text, agent_reply } = req.body;
 
-    // tts_time_ms = API + playout (combined), tts_api_ms = API only, tts_playout_ms = audio playout only
-    const apiMs = tts_api_ms || 0
-    const playoutMs = tts_playout_ms || 0
-    const combinedTtsMs = tts_time_ms || (apiMs + playoutMs) || 0
+    const ttsMs = tts_time_ms || 0
+    const firstChunkMs = tts_first_chunk_ms || 0
+    const ttfaMs = ttfa_ms || 0
 
     latencyStore.addEntry({
       sessionId: session_id,
@@ -142,19 +212,21 @@ router.post('/latency', async (req, res) => {
       timestamp,
       stt_time_ms: stt_time_ms || 0,
       llm_time_ms: llm_time_ms || 0,
-      tts_time_ms: combinedTtsMs,
-      tts_api_ms: apiMs,
-      tts_playout_ms: playoutMs,
+      llm_first_token_ms: llm_first_token_ms || 0,
+      tts_time_ms: ttsMs,
+      tts_first_chunk_ms: firstChunkMs,
+      ttfa_ms: ttfaMs,
       total_time_ms: total_time_ms || 0,
       user_text: user_text || '',
       agent_reply: agent_reply || '',
     });
 
-    logger.info('Voice', `Latency recorded: ASR=${stt_time_ms}ms LLM=${llm_time_ms}ms TTS=API(${apiMs}ms)+Playout(${playoutMs}ms)=${combinedTtsMs}ms Total=${total_time_ms}ms`);
+    logger.info('Voice', `Latency: TTFA=${ttfaMs}ms (ASR=${stt_time_ms}+LLM=${llm_time_ms}+TTS首包=${firstChunkMs}ms) LLM首token=${llm_first_token_ms||0}ms TTS总=${ttsMs}ms`);
 
     res.json({ success: true });
   } catch (err) {
-    next(err);
+    logger.error('Voice', `Latency record failed: ${err.message}`);
+    res.status(500).json({ error: { code: 'INTERNAL', message: 'Failed to record latency' } });
   }
 });
 
