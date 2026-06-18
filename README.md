@@ -4,6 +4,21 @@
 
 ---
 
+## 🎬 效果演示
+
+### 整体演示
+
+<img src="录屏_压缩版.gif" width="600" alt="整体演示">
+
+### 语音客服演示
+
+<video width="600" controls preload="metadata">
+  <source src="voice.mp4" type="video/mp4">
+  您的浏览器不支持视频播放。
+</video>
+
+---
+
 ## 📋 产品能力概览
 
 ### 一句话定位
@@ -131,6 +146,38 @@
 **外部依赖：**
 - **MiMo API** — 语音识别(ASR)+语音合成(TTS)，语音功能必须，按调用量计费
 - **Agent平台** — AI对话能力（FastGPT/Coze/Dify等），核心功能必须
+
+#### Token Server 功能说明
+
+Token Server 是语音模式的**配置中心和控制面板**，为前端提供以下核心能力：
+
+| 功能 | API 端点 | 产品价值 |
+|------|----------|----------|
+| **LiveKit 连接令牌** | `GET /api/token` | 前端获取 WebRTC 连接凭证，实现一键加入语音房间 |
+| **音色切换** | `POST /api/voice` | 8种音色实时切换（冰糖/茉莉/苏打/白桦/Mia/Chloe/Milo/Dean），覆盖中英文、男女声 |
+| **VAD 参数调节** | `POST /api/vad` | 灵敏度、最小语音时长、静音阈值实时调整，适配不同网络环境 |
+| **LLM 配置** | `POST /api/llm` | 思维链开关控制，平衡响应质量与速度 |
+| **Agent 进程管理** | 自动触发 | 切换配置后自动重启语音 Agent，用户无感知生效 |
+
+#### LiveKit 鉴权机制
+
+LiveKit 采用 **JWT (JSON Web Token)** 鉴权，通过 API Key + API Secret 签发访问令牌：
+
+```
+前端请求 Token → Token Server 使用 Key/Secret 签名 → 前端携带 Token 连接 LiveKit
+```
+
+**三端配置一致性要求**（必须保持同步）：
+
+| 配置位置 | API Key | API Secret |
+|----------|---------|------------|
+| `livekit/livekit.yaml` | `devkey` | `secretsecretsecretsecret1234` |
+| `app/.env` | `LIVEKIT_API_KEY` | `LIVEKIT_API_SECRET` |
+| `livekit/.env` | `LIVEKIT_API_KEY` | `LIVEKIT_API_SECRET` |
+
+**权限粒度控制**：JWT Token 可精细控制用户权限（加入房间、发布音视频、订阅轨道、发布数据通道），满足不同场景的访问控制需求。
+
+> ⚠️ 当前为开发环境默认配置，**生产部署务必更换为随机生成的强密钥**。
 
 > 📖 详细的产品能力评估文档见 [docs/AICC-BYOA-产品能力评估文档.md](docs/AICC-BYOA-产品能力评估文档.md)
 
