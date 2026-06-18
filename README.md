@@ -8,14 +8,11 @@
 
 ### 整体演示
 
-<img src="录屏_压缩版.gif" width="600" alt="整体演示">
+![整体演示](docs/assets/demo.gif)
 
 ### 语音客服演示
 
-<video width="600" controls preload="metadata">
-  <source src="voice.mp4" type="video/mp4">
-  您的浏览器不支持视频播放。
-</video>
+[▶ 点击播放语音客服演示视频](docs/assets/voice.mp4)
 
 ---
 
